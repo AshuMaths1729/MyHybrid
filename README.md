@@ -2,6 +2,8 @@
 
 A hybrid strength, running, and pure-vegetarian nutrition tracker powered by **Firebase Firestore** and **Google Gemini** (with voice + chat logging).
 
+<img src="./IMG_6487.PNG" alt="MyHybrid Mobile App" width="320" />
+
 ## Features
 - **Voice & Chat AI Coach (Gemini):** Speak or type naturally (*"Deadlift 4x5 at 165kg, ran 5k in 24:30, had a paneer wrap and 250g skyr"*) and Gemini extracts structured sets, reps, weights, run pace, vegetarian macros, and body stats directly into your tracker. Supports both live browser Speech-to-Text and direct audio upload to Gemini.
 - **Bi-Weekly Progressive 12-Week Hybrid Plan:** Six 2-week blocks targeting 200 kg Deadlift, 160 kg Squat, 100 kg Bench Press, and 4:30/km running pace, with built-in **left ankle dorsiflexion mobility** protocols and **cervical kyphosis** shoulder-loading guardrails.
