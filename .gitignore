@@ -8,3 +8,4 @@ firebase-debug.log
 *.log
 *.tsbuildinfo
 .DS_Store
+errors

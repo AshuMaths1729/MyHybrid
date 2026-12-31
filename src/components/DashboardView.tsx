@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
@@ -10,9 +10,9 @@ import {
 } from 'lucide-react';
 import { useMyHybrid } from '../context/MyHybridContext';
 import {
-  BIWEEKLY_HYBRID_PLAN,
   applyPlanOverrides,
   formatExerciseWeight,
+  getActiveTrainingPlan,
   getRecommendedRest,
 } from '../data/trainingPlan';
 import { AppTab } from '../types';
@@ -24,24 +24,59 @@ interface DashboardViewProps {
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, onQuickVoice }) => {
-  const { profile, meals, workouts, addMetric } = useMyHybrid();
-  const [checkinDate, setCheckinDate] = useState(todayISO());
-  const [quickWeight, setQuickWeight] = useState(String(profile.currentStats.weightKg));
-  const [quickBF, setQuickBF] = useState(String(profile.currentStats.bodyFatPct));
-  const [ankleScore, setAnkleScore] = useState(4);
-  const [neckScore, setNeckScore] = useState(5);
-  const [savedCheckin, setSavedCheckin] = useState(false);
-
+  const { profile, meals, workouts, metrics, addMetric } = useMyHybrid();
   const today = todayISO();
+  const [checkinDate, setCheckinDate] = useState(today);
+
+  const metricForDate = metrics.find((m) => m.date === checkinDate);
+  const latestMetric = metrics[0];
+  const activeMetric = metricForDate || latestMetric;
+
+  const [quickWeight, setQuickWeight] = useState(
+    String(activeMetric?.weightKg ?? profile.currentStats.weightKg)
+  );
+  const [quickBF, setQuickBF] = useState(
+    String(activeMetric?.bodyFatPct ?? profile.currentStats.bodyFatPct)
+  );
+  const [ankleScore, setAnkleScore] = useState(activeMetric?.ankleMobilityScore ?? 4);
+  const [neckScore, setNeckScore] = useState(activeMetric?.neckComfortScore ?? 5);
+  const [savedCheckin, setSavedCheckin] = useState(false);
+  const [savingCheckin, setSavingCheckin] = useState(false);
+  const [checkinError, setCheckinError] = useState<string | null>(null);
+
+  // Sync check-in inputs whenever the selected date or stored check-in data updates
+  useEffect(() => {
+    const src = metricForDate || latestMetric;
+    setQuickWeight(String(src?.weightKg ?? profile.currentStats.weightKg));
+    setQuickBF(String(src?.bodyFatPct ?? profile.currentStats.bodyFatPct));
+    setAnkleScore(src?.ankleMobilityScore ?? 4);
+    setNeckScore(src?.neckComfortScore ?? 5);
+  }, [
+    checkinDate,
+    metricForDate?.id,
+    metricForDate?.createdAt,
+    latestMetric?.id,
+    latestMetric?.createdAt,
+    profile.currentStats.weightKg,
+    profile.currentStats.bodyFatPct,
+  ]);
   const todayMeals = meals.filter((m) => m.date === today);
   const todayCals = todayMeals.reduce((s, m) => s + m.calories, 0);
   const todayProtein = todayMeals.reduce((s, m) => s + m.proteinG, 0);
   const todayCarbs = todayMeals.reduce((s, m) => s + m.carbsG, 0);
   const todayFat = todayMeals.reduce((s, m) => s + m.fatG, 0);
 
-  const effectivePlan = applyPlanOverrides(BIWEEKLY_HYBRID_PLAN, profile.planOverrides);
+  const effectivePlan = applyPlanOverrides(
+    getActiveTrainingPlan(profile),
+    profile.planOverrides
+  );
+  const totalWeeks =
+    effectivePlan[effectivePlan.length - 1]?.weekNumbers[1] || effectivePlan.length * 2;
   const activeBlock =
     effectivePlan.find((b) => b.blockNumber === profile.currentBlock) || effectivePlan[0];
+  const currentWeek = profile.currentWeek ?? activeBlock.weekNumbers[0];
+  const activeWeekOffset: 0 | 1 = currentWeek === activeBlock.weekNumbers[1] ? 1 : 0;
+  const completedWeeksCount = (profile.completedWeeks || []).length;
   const jsDay = new Date().getDay();
   const monIndex = jsDay === 0 ? 6 : jsDay - 1;
   const todaysPlan = activeBlock.days[monIndex] || activeBlock.days[0];
@@ -52,43 +87,64 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, onQuic
       label: 'Deadlift',
       current: `${profile.currentStats.deadliftKg} kg`,
       goal: `${profile.goals3Month.deadliftKg}`,
-      pct: clampPct(((profile.currentStats.deadliftKg - 160) / 40) * 100),
+      pct: clampPct(
+        (profile.currentStats.deadliftKg / Math.max(1, profile.goals3Month.deadliftKg)) * 100
+      ),
       bar: 'bg-emerald-400',
     },
     {
       label: 'Squat',
       current: `${profile.currentStats.squatKg} kg`,
       goal: `${profile.goals3Month.squatKg}`,
-      pct: clampPct(((profile.currentStats.squatKg - 140) / 20) * 100),
+      pct: clampPct(
+        (profile.currentStats.squatKg / Math.max(1, profile.goals3Month.squatKg)) * 100
+      ),
       bar: 'bg-cyan-400',
     },
     {
       label: 'Bench',
       current: `${profile.currentStats.benchKg} kg`,
       goal: `${profile.goals3Month.benchKg}`,
-      pct: clampPct(((profile.currentStats.benchKg - 80) / 20) * 100),
+      pct: clampPct(
+        (profile.currentStats.benchKg / Math.max(1, profile.goals3Month.benchKg)) * 100
+      ),
       bar: 'bg-violet-400',
     },
     {
       label: 'Run Pace',
       current: `${formatPace(profile.currentStats.runPaceSecPerKm)}`,
       goal: `${formatPace(profile.goals3Month.runPaceSecPerKm)}`,
-      pct: clampPct(((330 - profile.currentStats.runPaceSecPerKm) / 60) * 100),
+      pct: clampPct(
+        (profile.goals3Month.runPaceSecPerKm /
+          Math.max(1, profile.currentStats.runPaceSecPerKm)) *
+          100
+      ),
       bar: 'bg-amber-400',
     },
   ];
 
   const handleSaveCheckin = async (e: React.FormEvent) => {
     e.preventDefault();
-    await addMetric({
-      date: checkinDate || today,
-      weightKg: Number(quickWeight) || undefined,
-      bodyFatPct: Number(quickBF) || undefined,
-      ankleMobilityScore: ankleScore,
-      neckComfortScore: neckScore,
-    });
-    setSavedCheckin(true);
-    setTimeout(() => setSavedCheckin(false), 2000);
+    if (savingCheckin) return;
+    setSavingCheckin(true);
+    setCheckinError(null);
+    try {
+      await addMetric({
+        date: checkinDate || today,
+        weightKg: Number(quickWeight) || undefined,
+        bodyFatPct: Number(quickBF) || undefined,
+        ankleMobilityScore: ankleScore,
+        neckComfortScore: neckScore,
+      });
+      setSavedCheckin(true);
+      setTimeout(() => setSavedCheckin(false), 2000);
+    } catch (err) {
+      setCheckinError(
+        err instanceof Error ? err.message : 'Could not save check-in. Please try again.'
+      );
+    } finally {
+      setSavingCheckin(false);
+    }
   };
 
   return (
@@ -97,7 +153,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, onQuic
       <div className="flex items-center justify-between gap-2 rounded-2xl border border-zinc-800 bg-[#10131a] p-3">
         <div>
           <div className="text-[11px] font-semibold text-emerald-400">
-            Block {activeBlock.blockNumber} • {activeBlock.weeksLabel}
+            Block {activeBlock.blockNumber} • Week {currentWeek}
+            {completedWeeksCount > 0 ? ` • ${completedWeeksCount}/${totalWeeks} done` : ''}
           </div>
           <div className="text-sm font-bold text-white">
             {profile.currentStats.weightKg} kg • {profile.currentStats.bodyFatPct}% BF
@@ -169,7 +226,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, onQuic
             >
               <span className="truncate text-zinc-200">{ex.name}</span>
               <span className="font-mono-num shrink-0 text-[11px] text-emerald-300">
-                {ex.sets}×{ex.reps} • {formatExerciseWeight(ex, 0)} · {getRecommendedRest(ex).restLabel}
+                {ex.sets}×{ex.reps} • {formatExerciseWeight(ex, activeWeekOffset)} · {getRecommendedRest(ex).restLabel}
               </span>
             </div>
           ))}
@@ -231,7 +288,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, onQuic
         className="rounded-2xl border border-zinc-800/90 bg-[#10131a] p-4"
       >
         <div className="mb-2.5 flex items-center justify-between gap-2">
-          <h2 className="text-sm font-bold text-white">Body Check-In</h2>
+          <div>
+            <h2 className="text-sm font-bold text-white">Body Check-In</h2>
+            {activeMetric && (
+              <div className="font-mono-num text-[10px] text-zinc-400">
+                {metricForDate ? 'Logged' : `Latest (${activeMetric.date})`}: Ankle{' '}
+                <span className="text-cyan-300">{activeMetric.ankleMobilityScore ?? '-'}/5</span> · Neck{' '}
+                <span className="text-emerald-300">{activeMetric.neckComfortScore ?? '-'}/5</span>
+              </div>
+            )}
+          </div>
           <input
             type="date"
             value={checkinDate}
@@ -287,11 +353,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate, onQuic
           </div>
         </div>
 
+        {checkinError && (
+          <div className="mt-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+            {checkinError}
+          </div>
+        )}
+
         <button
           type="submit"
-          className="mt-3 w-full rounded-xl bg-cyan-500 py-2.5 text-xs font-bold text-zinc-950 active:bg-cyan-400"
+          disabled={savingCheckin}
+          className="mt-3 w-full rounded-xl bg-cyan-500 py-2.5 text-xs font-bold text-zinc-950 active:bg-cyan-400 disabled:opacity-50"
         >
-          {savedCheckin ? 'Saved!' : 'Save Check-In'}
+          {savingCheckin ? 'Saving...' : savedCheckin ? 'Saved!' : 'Save Check-In'}
         </button>
       </form>
     </div>

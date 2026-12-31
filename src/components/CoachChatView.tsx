@@ -441,7 +441,7 @@ export const CoachChatView: React.FC<CoachChatViewProps> = ({
   };
 
   return (
-    <div className="flex h-[calc(100dvh-9rem)] flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#0e1118] md:h-[calc(100dvh-6.5rem)]">
+    <div className="flex h-[calc(100dvh-9rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#0e1118] md:h-[calc(100dvh-6.5rem)]">
       {/* Compact Header */}
       <div className="flex items-center justify-between border-b border-zinc-800 px-3.5 py-2.5">
         <div className="flex items-center gap-2">

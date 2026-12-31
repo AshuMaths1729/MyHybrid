@@ -7,7 +7,13 @@ import {
   signInWithPopup,
   signOut,
 } from 'firebase/auth';
-import { Firestore, getFirestore } from 'firebase/firestore';
+import {
+  Firestore,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+} from 'firebase/firestore';
 import { getFirebaseConfig } from './configStorage';
 
 let cachedApp: FirebaseApp | null = null;
@@ -31,7 +37,17 @@ export function initFirebaseIfConfigured(): FirebaseHandles | null {
   const existing = getApps();
   cachedApp = existing.length > 0 ? existing[0] : initializeApp(config);
   cachedAuth = getAuth(cachedApp);
-  cachedDb = getFirestore(cachedApp);
+  try {
+    cachedDb = initializeFirestore(cachedApp, {
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      }),
+      ignoreUndefinedProperties: true,
+    });
+  } catch {
+    // Fallback if Firestore was already initialized or IndexedDB is unavailable
+    cachedDb = getFirestore(cachedApp);
+  }
 
   return { app: cachedApp, auth: cachedAuth, db: cachedDb };
 }

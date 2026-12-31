@@ -1,55 +1,12 @@
-import { PlanOverrides } from '../types';
+import { AthleteProfile, BiWeeklyBlock, PlanOverrides, PlannedDay, PlannedExercise } from '../types';
 
-export interface PlannedExercise {
-  name: string;
-  sets: number;
-  reps: string;
-  /** Exact progressive working weight in kg for the first week of this 2-week block */
-  week1WeightKg: number;
-  /** Exact progressive working weight in kg for the second week of this 2-week block */
-  week2WeightKg: number;
-  /** Optional display suffix like "DBs", "+kg", "per side", or "BW" */
-  weightUnitLabel?: string;
-  /** 'straight' = same weight across working sets; 'top_backoff' = 1 heavy top set + remaining sets at -8% */
-  setScheme?: 'straight' | 'top_backoff';
-  /** Coaching cue / RPE note */
-  targetLoadHint: string;
-  category: 'strength' | 'calisthenics' | 'mobility' | 'accessory';
-  neckCaution?: boolean;
-  neckSafeSwap?: string;
-  ankleFocus?: boolean;
-  aiAdapted?: boolean;
-  aiReason?: string;
-}
+export type { BiWeeklyBlock, PlannedDay, PlannedExercise };
 
-export interface PlannedDay {
-  dayIndex: number; // 0 = Mon .. 6 = Sun
-  dayName: string;
-  title: string;
-  focus: 'strength' | 'running' | 'hybrid' | 'recovery';
-  runPrescription?: {
-    runType: 'easy' | 'intervals' | 'tempo' | 'long' | 'brick';
-    summary: string;
-    targetPace: string;
-    distanceKm: number;
-  };
-  exercises: PlannedExercise[];
-}
-
-export interface BiWeeklyBlock {
-  blockNumber: number; // 1..6
-  weekNumbers: [number, number]; // e.g., [1, 2]
-  weeksLabel: string; // e.g., "Weeks 1–2"
-  phaseName: string;
-  coachingFocus: string;
-  strengthProgression: string;
-  runningProgression: string;
-  big3Targets: {
-    deadlift: [number, number];
-    squat: [number, number];
-    bench: [number, number];
-  };
-  days: PlannedDay[];
+export function getActiveTrainingPlan(profile: AthleteProfile): BiWeeklyBlock[] {
+  if (profile.customTrainingPlan && profile.customTrainingPlan.length > 0) {
+    return profile.customTrainingPlan;
+  }
+  return BIWEEKLY_HYBRID_PLAN;
 }
 
 export interface RestRecommendation {

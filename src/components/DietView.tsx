@@ -12,8 +12,8 @@ import { useMyHybrid } from '../context/MyHybridContext';
 import {
   LONDON_BUDGET_GROCERY_STAPLES,
   PlannedMeal,
-  WEEKLY_DIET_PLAN,
   WEEKLY_SHOP_BUDGET_SUMMARY,
+  getActiveDietPlan,
 } from '../data/dietPlan';
 import { MealCategory } from '../types';
 import { clampPct, daysAgoISO, formatShortDate, todayISO } from '../utils/format';
@@ -50,7 +50,10 @@ export const DietView: React.FC = () => {
   const [customProtein, setCustomProtein] = useState('');
   const [customCarbs, setCustomCarbs] = useState('');
   const [customFat, setCustomFat] = useState('');
+  const [savingCustom, setSavingCustom] = useState(false);
+  const [busyMealId, setBusyMealId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const dayMeals = meals.filter((m) => m.date === selectedDate);
   const weeklyCurryCount = meals.filter(
@@ -68,7 +71,8 @@ export const DietView: React.FC = () => {
     { calories: 0, proteinG: 0, carbsG: 0, fatG: 0, costGBP: 0 }
   );
 
-  const activeDietDay = WEEKLY_DIET_PLAN[selectedDayIdx] || WEEKLY_DIET_PLAN[0];
+  const activeDietPlan = getActiveDietPlan(profile);
+  const activeDietDay = activeDietPlan[selectedDayIdx] || activeDietPlan[0];
   const plannedDayTotals = activeDietDay.meals.reduce(
     (acc, m) => ({
       calories: acc.calories + m.calories,
@@ -83,68 +87,80 @@ export const DietView: React.FC = () => {
     setSelectedDayIdx(getMondayIndex(nextDate));
   };
 
-  const isMealLogged = (planned: PlannedMeal) =>
-    dayMeals.some((m) => m.name === planned.name);
-
-  const handleLogPlannedMeal = async (planned: PlannedMeal) => {
-    await addMeal({
-      date: selectedDate,
-      name: planned.name,
-      category: planned.category,
-      calories: planned.calories,
-      proteinG: planned.proteinG,
-      carbsG: planned.carbsG,
-      fatG: planned.fatG,
-      costGBP: planned.costGBP,
-      source: 'manual',
-    });
-    setToast(`Logged ${planned.name} (+${planned.proteinG}g P)`);
-    setTimeout(() => setToast(null), 2000);
+  const handleSelectWeekday = (idx: number) => {
+    const currentIdx = getMondayIndex(selectedDate);
+    const nextDate = shiftDateISO(selectedDate, idx - currentIdx);
+    setSelectedDate(nextDate);
+    setSelectedDayIdx(idx);
   };
 
-  const handleLogAllDay = async () => {
-    const remaining = activeDietDay.meals.filter((m) => !isMealLogged(m));
-    if (remaining.length === 0) return;
-    for (const m of remaining) {
-      await addMeal({
-        date: selectedDate,
-        name: m.name,
-        category: m.category,
-        calories: m.calories,
-        proteinG: m.proteinG,
-        carbsG: m.carbsG,
-        fatG: m.fatG,
-        costGBP: m.costGBP,
-        source: 'manual',
-      });
+  const getLoggedMeal = (planned: PlannedMeal) =>
+    dayMeals.find((m) => m.name === planned.name);
+
+  const handleTogglePlannedMeal = async (planned: PlannedMeal) => {
+    if (busyMealId === planned.id) return;
+    setBusyMealId(planned.id);
+    setErrorMsg(null);
+    try {
+      const existing = getLoggedMeal(planned);
+      if (existing) {
+        await deleteMeal(existing.id);
+        setToast(`Removed ${planned.name}`);
+      } else {
+        await addMeal({
+          date: selectedDate,
+          name: planned.name,
+          category: planned.category,
+          calories: planned.calories,
+          proteinG: planned.proteinG,
+          carbsG: planned.carbsG,
+          fatG: planned.fatG,
+          costGBP: planned.costGBP,
+          source: 'manual',
+        });
+        setToast(`Logged ${planned.name} (+${planned.proteinG}g P)`);
+      }
+      setTimeout(() => setToast(null), 2000);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Could not update meal log. Please try again.'
+      );
+    } finally {
+      setBusyMealId(null);
     }
-    setToast(`Logged ${remaining.length} meals for ${activeDietDay.dayName}`);
-    setTimeout(() => setToast(null), 2200);
   };
 
   const handleCustomSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!customName.trim()) return;
-    await addMeal({
-      date: selectedDate,
-      name: customName.trim(),
-      category: customCat,
-      calories: Number(customCals) || 400,
-      proteinG: Number(customProtein) || 25,
-      carbsG: Number(customCarbs) || 45,
-      fatG: Number(customFat) || 12,
-      source: 'manual',
-    });
-    setCustomName('');
-    setCustomCals('');
-    setCustomProtein('');
-    setCustomCarbs('');
-    setCustomFat('');
-    setToast('Custom meal logged!');
-    setTimeout(() => setToast(null), 2000);
+    if (!customName.trim() || savingCustom) return;
+    setSavingCustom(true);
+    setErrorMsg(null);
+    try {
+      await addMeal({
+        date: selectedDate,
+        name: customName.trim(),
+        category: customCat,
+        calories: Number(customCals) || 400,
+        proteinG: Number(customProtein) || 25,
+        carbsG: Number(customCarbs) || 45,
+        fatG: Number(customFat) || 12,
+        source: 'manual',
+      });
+      setCustomName('');
+      setCustomCals('');
+      setCustomProtein('');
+      setCustomCarbs('');
+      setCustomFat('');
+      setToast('Custom meal logged!');
+      setTimeout(() => setToast(null), 2000);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Could not log custom meal. Please try again.'
+      );
+    } finally {
+      setSavingCustom(false);
+    }
   };
-
-  const remainingCount = activeDietDay.meals.filter((m) => !isMealLogged(m)).length;
 
   return (
     <div className="space-y-3.5">
@@ -210,6 +226,11 @@ export const DietView: React.FC = () => {
             <span className="truncate">{toast}</span>
           </div>
         )}
+        {errorMsg && (
+          <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+            {errorMsg}
+          </div>
+        )}
       </section>
 
       {/* 3-Way Switcher */}
@@ -238,10 +259,10 @@ export const DietView: React.FC = () => {
         <div className="space-y-3">
           {/* Mon-Sun Day Picker */}
           <div className="grid grid-cols-7 gap-1">
-            {WEEKLY_DIET_PLAN.map((d, idx) => (
+            {activeDietPlan.map((d, idx) => (
               <button
                 key={d.dayName}
-                onClick={() => setSelectedDayIdx(idx)}
+                onClick={() => handleSelectWeekday(idx)}
                 className={`rounded-xl py-2 text-center text-xs font-bold transition ${
                   selectedDayIdx === idx
                     ? 'bg-emerald-500 text-zinc-950'
@@ -267,7 +288,7 @@ export const DietView: React.FC = () => {
           {/* 4 Meals for Selected Day */}
           <div className="space-y-2">
             {activeDietDay.meals.map((meal) => {
-              const logged = isMealLogged(meal);
+              const logged = Boolean(getLoggedMeal(meal));
               const expanded = expandedMealId === meal.id;
               return (
                 <div
@@ -313,9 +334,11 @@ export const DietView: React.FC = () => {
 
                     <button
                       type="button"
-                      onClick={() => handleLogPlannedMeal(meal)}
-                      aria-label={`Log ${meal.name}`}
-                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl font-bold transition active:scale-95 ${
+                      disabled={busyMealId === meal.id}
+                      onClick={() => handleTogglePlannedMeal(meal)}
+                      aria-label={logged ? `Unlog ${meal.name}` : `Log ${meal.name}`}
+                      aria-pressed={logged}
+                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl font-bold transition active:scale-95 disabled:opacity-50 ${
                         logged
                           ? 'bg-emerald-500 text-zinc-950'
                           : 'border border-zinc-700 bg-zinc-900 text-zinc-200'
@@ -335,16 +358,6 @@ export const DietView: React.FC = () => {
               );
             })}
           </div>
-
-          {remainingCount > 0 && (
-            <button
-              type="button"
-              onClick={handleLogAllDay}
-              className="w-full rounded-xl bg-emerald-500 py-3 text-xs font-bold text-zinc-950 active:bg-emerald-400"
-            >
-              Log All Remaining ({remainingCount}) for {selectedDate === today ? 'Today' : formatShortDate(selectedDate)}
-            </button>
-          )}
         </div>
       )}
 
@@ -438,9 +451,10 @@ export const DietView: React.FC = () => {
             </div>
             <button
               type="submit"
-              className="w-full rounded-xl bg-zinc-800 py-2.5 text-xs font-bold text-white active:bg-emerald-500 active:text-zinc-950"
+              disabled={!customName.trim() || savingCustom}
+              className="w-full rounded-xl bg-emerald-500 py-2.5 text-xs font-bold text-zinc-950 active:bg-emerald-400 disabled:opacity-40"
             >
-              Save Custom Meal
+              {savingCustom ? 'Logging...' : 'Log Custom Meal'}
             </button>
           </form>
         </div>

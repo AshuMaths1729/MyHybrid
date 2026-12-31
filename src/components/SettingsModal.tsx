@@ -28,10 +28,22 @@ import { FirebaseWebConfig } from '../types';
 interface SettingsModalProps {
   open: boolean;
   onClose: () => void;
+  onOpenPlanWizard?: () => void;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) => {
-  const { isFirebaseConfigured, user, syncMode, reloadFirebaseConnection } = useMyHybrid();
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  open,
+  onClose,
+  onOpenPlanWizard,
+}) => {
+  const {
+    isFirebaseConfigured,
+    user,
+    syncMode,
+    profile,
+    resetCustomPlanToDefault,
+    reloadFirebaseConnection,
+  } = useMyHybrid();
   const existingFb = getFirebaseConfig();
 
   const [geminiKey, setGeminiKey] = useState(getGeminiApiKey());
@@ -173,6 +185,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
           <div className="mb-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300">
             {errorMsg}
           </div>
+        )}
+
+        {/* Plan Builder Wizard Section */}
+        {onOpenPlanWizard && (
+          <section className="mb-6 rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-white">
+                  Personalized Plan Builder Wizard
+                </h3>
+                <p className="mt-0.5 text-xs text-zinc-400">
+                  Set injuries, RPE maxes, diet routine &amp; goals to generate an editable
+                  multi-week plan. Keeps all your past logs intact.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {profile.customTrainingPlan && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await resetCustomPlanToDefault();
+                      setStatusMsg('Reverted to default 12-week hybrid plan.');
+                    }}
+                    className="rounded-lg border border-zinc-700 px-3 py-2 text-xs font-semibold text-zinc-300 hover:bg-zinc-800"
+                  >
+                    Use Default Plan
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onOpenPlanWizard}
+                  className="rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-bold text-zinc-950 hover:bg-emerald-400"
+                >
+                  Open Plan Wizard
+                </button>
+              </div>
+            </div>
+          </section>
         )}
 
         {/* Gemini Section */}

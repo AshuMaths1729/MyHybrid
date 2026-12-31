@@ -13,12 +13,12 @@ import {
 } from 'lucide-react';
 import { useMyHybrid } from '../context/MyHybridContext';
 import {
-  BIWEEKLY_HYBRID_PLAN,
   LEFT_ANKLE_MOBILITY_PROTOCOL,
   PlannedDay,
   applyPlanOverrides,
   buildPlannedSets,
   formatExercisePrescription,
+  getActiveTrainingPlan,
   getRecommendedRest,
 } from '../data/trainingPlan';
 import { analyzeProgressAndAdaptPlan } from '../services/geminiService';
@@ -50,15 +50,30 @@ export const TrainingView: React.FC = () => {
   const jsDay = new Date().getDay();
   const todayDayIndex = jsDay === 0 ? 6 : jsDay - 1;
 
+  const completedWeeks = profile.completedWeeks || [];
+  const completedBlocks = profile.completedBlocks || [];
+  const profileCurrentWeek =
+    profile.currentWeek ?? (profile.currentBlock - 1) * 2 + 1;
+  const profileWeekOffset: 0 | 1 = profileCurrentWeek % 2 === 0 ? 1 : 0;
+
   const [subTab, setSubTab] = useState<TrainSubTab>('plan');
   const [selectedBlockNum, setSelectedBlockNum] = useState(profile.currentBlock);
-  const [weekOffset, setWeekOffset] = useState<0 | 1>(0);
+  const [weekOffset, setWeekOffset] = useState<0 | 1>(profileWeekOffset);
   const [selectedDayIdx, setSelectedDayIdx] = useState(todayDayIndex);
   const [includeWarmups, setIncludeWarmups] = useState(true);
+
+  // Keep selected block & week synced when profile's active block/week updates (e.g. from Firestore)
+  useEffect(() => {
+    setSelectedBlockNum(profile.currentBlock);
+    const cw = profile.currentWeek ?? (profile.currentBlock - 1) * 2 + 1;
+    setWeekOffset(cw % 2 === 0 ? 1 : 0);
+  }, [profile.currentBlock, profile.currentWeek]);
 
   // Live Logger state
   const [sessionDate, setSessionDate] = useState(todayISO());
   const [activeTitle, setActiveTitle] = useState('');
+  const [loggedWeekNum, setLoggedWeekNum] = useState<number>(profileCurrentWeek);
+  const [loggedDayIdx, setLoggedDayIdx] = useState<number>(todayDayIndex);
   const [exercises, setExercises] = useState<ExerciseLogEntry[]>([]);
   const [includeRun, setIncludeRun] = useState(false);
   const [runType, setRunType] = useState<RunEntry['runType']>('easy');
@@ -67,7 +82,9 @@ export const TrainingView: React.FC = () => {
   const [ankleDone, setAnkleDone] = useState(false);
   const [neckStatus, setNeckStatus] = useState<'good' | 'tight' | 'caution'>('good');
   const [newExerciseName, setNewExerciseName] = useState('');
-  const [savedBanner, setSavedBanner] = useState(false);
+  const [savedBanner, setSavedBanner] = useState<string | null>(null);
+  const [savingWorkout, setSavingWorkout] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   // Gemini Adaptive Coach
   const [analyzing, setAnalyzing] = useState(false);
@@ -84,11 +101,77 @@ export const TrainingView: React.FC = () => {
     return () => clearInterval(t);
   }, [restSeconds]);
 
-  const effectivePlan = applyPlanOverrides(BIWEEKLY_HYBRID_PLAN, profile.planOverrides);
+  const effectivePlan = applyPlanOverrides(
+    getActiveTrainingPlan(profile),
+    profile.planOverrides
+  );
+  const totalBlocks = effectivePlan.length;
+  const totalWeeks = effectivePlan[totalBlocks - 1]?.weekNumbers[1] || totalBlocks * 2;
   const activeBlock =
     effectivePlan.find((b) => b.blockNumber === selectedBlockNum) || effectivePlan[0];
   const activeWeekNumber = activeBlock.weekNumbers[weekOffset];
   const selectedDay = activeBlock.days[selectedDayIdx] || activeBlock.days[0];
+  const isCurrentWeekCompleted = completedWeeks.includes(activeWeekNumber);
+
+  // Days already logged in the currently viewed week
+  const loggedDayIndicesForWeek = new Set<number>(
+    workouts
+      .filter((w) => w.weekNumber === activeWeekNumber && typeof w.dayIndex === 'number')
+      .map((w) => w.dayIndex as number)
+  );
+
+  const completeWeekAndAdvance = async (blockNum: number, weekNum: number): Promise<string> => {
+    const nextCompletedWeeks = Array.from(new Set([...completedWeeks, weekNum])).sort(
+      (a, b) => a - b
+    );
+    const blockObj =
+      effectivePlan.find((b) => b.blockNumber === blockNum) || effectivePlan[0];
+    const bothWeeksDone = blockObj.weekNumbers.every((wn) => nextCompletedWeeks.includes(wn));
+    const isSecondWeekOfBlock = weekNum === blockObj.weekNumbers[1];
+    const blockJustCompleted = bothWeeksDone || isSecondWeekOfBlock;
+
+    const nextCompletedBlocks = blockJustCompleted
+      ? Array.from(new Set([...completedBlocks, blockNum])).sort((a, b) => a - b)
+      : completedBlocks;
+
+    const nextWeek = Math.min(totalWeeks, weekNum + 1);
+    const nextBlock = Math.min(totalBlocks, Math.ceil(nextWeek / 2));
+
+    await updateProfile({
+      currentBlock: nextBlock,
+      currentWeek: nextWeek,
+      completedWeeks: nextCompletedWeeks,
+      completedBlocks: nextCompletedBlocks,
+    });
+
+    setSelectedBlockNum(nextBlock);
+    setWeekOffset(nextWeek % 2 === 0 ? 1 : 0);
+
+    if (weekNum >= totalWeeks) {
+      return `All ${totalWeeks} weeks & ${totalBlocks} blocks completed!`;
+    }
+    if (nextBlock !== blockNum) {
+      return `Block ${blockNum} complete! Moved to Block ${nextBlock} · W${nextWeek}`;
+    }
+    return `W${weekNum} complete! Moved to W${nextWeek}`;
+  };
+
+  const handleToggleWeekComplete = async () => {
+    if (isCurrentWeekCompleted) {
+      const nextCompletedWeeks = completedWeeks.filter((w) => w !== activeWeekNumber);
+      const nextCompletedBlocks = completedBlocks.filter((b) => b !== activeBlock.blockNumber);
+      await updateProfile({
+        currentBlock: activeBlock.blockNumber,
+        currentWeek: activeWeekNumber,
+        completedWeeks: nextCompletedWeeks,
+        completedBlocks: nextCompletedBlocks,
+      });
+    } else {
+      const msg = await completeWeekAndAdvance(activeBlock.blockNumber, activeWeekNumber);
+      setSavedBanner(msg);
+      setTimeout(() => setSavedBanner(null), 3500);
+    }
+  };
 
   const hasBlockOverrides = Boolean(
     profile.planOverrides &&
@@ -133,6 +216,8 @@ export const TrainingView: React.FC = () => {
 
   const loadDayIntoLogger = (day: PlannedDay) => {
     setActiveTitle(`W${activeWeekNumber} • ${day.title}`);
+    setLoggedWeekNum(activeWeekNumber);
+    setLoggedDayIdx(day.dayIndex);
     setExercises(
       day.exercises.map((ex) => {
         const rest = getRecommendedRest(ex);
@@ -234,40 +319,78 @@ export const TrainingView: React.FC = () => {
   };
 
   const handleSaveWorkout = async () => {
-    const dist = Number(runDistKm) || 0;
-    const dur = Number(runDurMin) || 0;
-    const runObj: RunEntry | undefined =
-      includeRun && dist > 0 && dur > 0
-        ? {
-            id: makeId('run'),
-            runType,
-            distanceKm: dist,
-            durationMin: dur,
-            paceSecPerKm: Math.round((dur * 60) / dist),
-            location: 'Park / Gym',
-          }
-        : undefined;
+    if (savingWorkout) return;
+    setSavingWorkout(true);
+    setSaveError(null);
+    try {
+      const dist = Number(runDistKm) || 0;
+      const dur = Number(runDurMin) || 0;
+      const runObj: RunEntry | undefined =
+        includeRun && dist > 0 && dur > 0
+          ? {
+              id: makeId('run'),
+              runType,
+              distanceKm: dist,
+              durationMin: dur,
+              paceSecPerKm: Math.round((dur * 60) / dist),
+              location: 'Park / Gym',
+            }
+          : undefined;
 
-    await addWorkout({
-      date: sessionDate || todayISO(),
-      title: activeTitle || 'Hybrid Session',
-      blockNumber: selectedBlockNum,
-      exercises: exercises.map((ex) => ({
-        ...ex,
-        sets: ex.sets.map((s) => ({ ...s, completed: true })),
-      })),
-      run: runObj,
-      ankleMobilityDone: ankleDone,
-      neckStatus,
-      source: 'manual',
-    });
+      const targetWeekNum = loggedWeekNum || activeWeekNumber;
+      const targetBlockNum = Math.min(totalBlocks, Math.max(1, Math.ceil(targetWeekNum / 2)));
 
-    setSavedBanner(true);
-    setTimeout(() => setSavedBanner(false), 2500);
-    setExercises([]);
-    setActiveTitle('');
-    setIncludeRun(false);
-    setSubTab('history');
+      await addWorkout({
+        date: sessionDate || todayISO(),
+        title: activeTitle || 'Hybrid Session',
+        blockNumber: targetBlockNum,
+        weekNumber: targetWeekNum,
+        dayIndex: loggedDayIdx,
+        exercises: exercises.map((ex) => ({
+          ...ex,
+          sets: ex.sets.map((s) => ({ ...s, completed: true })),
+        })),
+        ...(runObj ? { run: runObj } : {}),
+        ankleMobilityDone: ankleDone,
+        neckStatus,
+        source: 'manual',
+      });
+
+      // Check if all active training days of this week are now logged -> auto-advance!
+      const blockForSaved =
+        effectivePlan.find((b) => b.blockNumber === targetBlockNum) || activeBlock;
+      const activeDayIndices = blockForSaved.days
+        .filter((d) => d.exercises.length > 0 || Boolean(d.runPrescription))
+        .map((d) => d.dayIndex);
+      const loggedAfterSave = new Set<number>([
+        ...workouts
+          .filter((w) => w.weekNumber === targetWeekNum && typeof w.dayIndex === 'number')
+          .map((w) => w.dayIndex as number),
+        loggedDayIdx,
+      ]);
+      const allWeekDaysDone =
+        activeDayIndices.length > 0 &&
+        activeDayIndices.every((di) => loggedAfterSave.has(di));
+
+      let bannerMsg = 'Workout saved!';
+      if (allWeekDaysDone && !completedWeeks.includes(targetWeekNum)) {
+        const advanceMsg = await completeWeekAndAdvance(targetBlockNum, targetWeekNum);
+        bannerMsg = `Workout saved! ${advanceMsg}`;
+      }
+
+      setSavedBanner(bannerMsg);
+      setTimeout(() => setSavedBanner(null), 3500);
+      setExercises([]);
+      setActiveTitle('');
+      setIncludeRun(false);
+      setSubTab('history');
+    } catch (err) {
+      setSaveError(
+        err instanceof Error ? err.message : 'Could not save workout. Please try again.'
+      );
+    } finally {
+      setSavingWorkout(false);
+    }
   };
 
   return (
@@ -296,21 +419,40 @@ export const TrainingView: React.FC = () => {
       {/* PLAN TAB */}
       {subTab === 'plan' && (
         <div className="space-y-3">
+          {savedBanner && (
+            <div className="flex items-center gap-2 rounded-xl bg-emerald-500/15 px-3.5 py-2.5 text-xs font-semibold text-emerald-300">
+              <CheckCircle2 className="h-4 w-4 shrink-0" /> {savedBanner}
+            </div>
+          )}
+
           {/* Block Selector (Horizontal Scroll) */}
           <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5">
             {effectivePlan.map((b) => {
               const selected = b.blockNumber === selectedBlockNum;
+              const blockDone = completedBlocks.includes(b.blockNumber);
               return (
                 <button
                   key={b.blockNumber}
-                  onClick={() => setSelectedBlockNum(b.blockNumber)}
-                  className={`shrink-0 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                  onClick={() => {
+                    setSelectedBlockNum(b.blockNumber);
+                    // Default to first uncompleted week in that block
+                    const firstIncompleteIdx = b.weekNumbers.findIndex(
+                      (wn) => !completedWeeks.includes(wn)
+                    );
+                    setWeekOffset(firstIncompleteIdx === 1 ? 1 : 0);
+                  }}
+                  className={`flex shrink-0 items-center gap-1 rounded-xl border px-3 py-2 text-xs font-bold transition ${
                     selected
                       ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300'
+                      : blockDone
+                      ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-300/80'
                       : 'border-zinc-800 bg-[#10131a] text-zinc-400'
                   }`}
                 >
-                  B{b.blockNumber} · W{b.weekNumbers[0]}-{b.weekNumbers[1]}
+                  {blockDone && <Check className="h-3.5 w-3.5 text-emerald-400" />}
+                  <span>
+                    B{b.blockNumber} · W{b.weekNumbers[0]}-{b.weekNumbers[1]}
+                  </span>
                 </button>
               );
             })}
@@ -320,19 +462,26 @@ export const TrainingView: React.FC = () => {
           <div className="rounded-2xl border border-zinc-800 bg-[#10131a] p-3.5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
-                {([0, 1] as const).map((idx) => (
-                  <button
-                    key={idx}
-                    onClick={() => setWeekOffset(idx)}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-bold ${
-                      weekOffset === idx
-                        ? 'bg-emerald-500 text-zinc-950'
-                        : 'bg-zinc-900 text-zinc-400'
-                    }`}
-                  >
-                    W{activeBlock.weekNumbers[idx]}
-                  </button>
-                ))}
+                {([0, 1] as const).map((idx) => {
+                  const wkNum = activeBlock.weekNumbers[idx];
+                  const wkDone = completedWeeks.includes(wkNum);
+                  return (
+                    <button
+                      key={idx}
+                      onClick={() => setWeekOffset(idx)}
+                      className={`flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold ${
+                        weekOffset === idx
+                          ? 'bg-emerald-500 text-zinc-950'
+                          : wkDone
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'bg-zinc-900 text-zinc-400'
+                      }`}
+                    >
+                      {wkDone && <Check className="h-3 w-3" />}
+                      W{wkNum}
+                    </button>
+                  );
+                })}
                 <label className="flex items-center gap-1.5 rounded-lg bg-zinc-900 px-2.5 py-1.5 text-[11px] text-zinc-300">
                   <input
                     type="checkbox"
@@ -390,14 +539,41 @@ export const TrainingView: React.FC = () => {
               </div>
             </div>
 
-            {selectedBlockNum !== profile.currentBlock && (
+            <div className="flex gap-2">
+              {(selectedBlockNum !== profile.currentBlock ||
+                activeWeekNumber !== profileCurrentWeek) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateProfile({
+                      currentBlock: selectedBlockNum,
+                      currentWeek: activeWeekNumber,
+                    })
+                  }
+                  className="flex-1 rounded-lg border border-zinc-800 py-1.5 text-[11px] font-semibold text-zinc-300 active:bg-zinc-800"
+                >
+                  Set B{selectedBlockNum} · W{activeWeekNumber} Active
+                </button>
+              )}
               <button
-                onClick={() => updateProfile({ currentBlock: selectedBlockNum })}
-                className="w-full rounded-lg border border-zinc-800 py-1.5 text-[11px] font-semibold text-zinc-300"
+                type="button"
+                onClick={handleToggleWeekComplete}
+                className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11px] font-bold transition ${
+                  isCurrentWeekCompleted
+                    ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                    : 'bg-zinc-800 text-zinc-100 active:bg-emerald-500 active:text-zinc-950'
+                }`}
               >
-                Set Block {selectedBlockNum} as Active Block
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                {isCurrentWeekCompleted
+                  ? `W${activeWeekNumber} Completed (Undo)`
+                  : activeWeekNumber >= totalWeeks
+                  ? `Complete Final Week (W${totalWeeks})`
+                  : weekOffset === 1
+                  ? `Finish W${activeWeekNumber} & B${selectedBlockNum} → B${selectedBlockNum + 1}`
+                  : `Finish W${activeWeekNumber} → W${activeWeekNumber + 1}`}
               </button>
-            )}
+            </div>
           </div>
 
           {aiError && (
@@ -440,19 +616,31 @@ export const TrainingView: React.FC = () => {
 
           {/* Day Selector Strip (Mon-Sun) */}
           <div className="grid grid-cols-7 gap-1">
-            {activeBlock.days.map((d, idx) => (
-              <button
-                key={d.dayName}
-                onClick={() => setSelectedDayIdx(idx)}
-                className={`rounded-xl py-2 text-center text-xs font-bold transition ${
-                  selectedDayIdx === idx
-                    ? 'bg-emerald-500 text-zinc-950'
-                    : 'border border-zinc-800 bg-[#10131a] text-zinc-400'
-                }`}
-              >
-                {d.dayName}
-              </button>
-            ))}
+            {activeBlock.days.map((d, idx) => {
+              const dayLogged = loggedDayIndicesForWeek.has(d.dayIndex);
+              return (
+                <button
+                  key={d.dayName}
+                  onClick={() => setSelectedDayIdx(idx)}
+                  className={`relative rounded-xl py-2 text-center text-xs font-bold transition ${
+                    selectedDayIdx === idx
+                      ? 'bg-emerald-500 text-zinc-950'
+                      : dayLogged
+                      ? 'border border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                      : 'border border-zinc-800 bg-[#10131a] text-zinc-400'
+                  }`}
+                >
+                  {d.dayName}
+                  {dayLogged && (
+                    <span
+                      className={`mx-auto mt-0.5 block h-1 w-1 rounded-full ${
+                        selectedDayIdx === idx ? 'bg-zinc-950' : 'bg-emerald-400'
+                      }`}
+                    />
+                  )}
+                </button>
+              );
+            })}
           </div>
 
           {/* Single Selected Day Card */}
@@ -518,7 +706,7 @@ export const TrainingView: React.FC = () => {
       {subTab === 'log' && (
         <div className="space-y-3">
           {/* Compact Rest Timer Bar */}
-          <div className="sticky top-12 z-20 flex items-center justify-between gap-2 rounded-2xl border border-zinc-800 bg-[#10131a]/95 px-3.5 py-2.5 backdrop-blur">
+          <div className="sticky top-[calc(3rem+env(safe-area-inset-top))] z-20 flex items-center justify-between gap-2 rounded-2xl border border-zinc-800 bg-[#10131a]/95 px-3.5 py-2.5 backdrop-blur">
             <div className="flex items-center gap-2">
               <Clock className="h-4 w-4 text-emerald-400" />
               <span className="font-mono-num text-base font-bold text-emerald-300">
@@ -759,13 +947,20 @@ export const TrainingView: React.FC = () => {
             )}
           </div>
 
+          {saveError && (
+            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300">
+              {saveError}
+            </div>
+          )}
+
           <button
             type="button"
-            disabled={exercises.length === 0 && !includeRun}
+            disabled={savingWorkout || (exercises.length === 0 && !includeRun)}
             onClick={handleSaveWorkout}
-            className="w-full rounded-xl bg-emerald-500 py-3.5 text-sm font-bold text-zinc-950 disabled:opacity-40"
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 py-3.5 text-sm font-bold text-zinc-950 active:bg-emerald-400 disabled:opacity-40"
           >
-            Save Workout
+            {savingWorkout && <Loader2 className="h-4 w-4 animate-spin" />}
+            {savingWorkout ? 'Saving Workout...' : 'Save Workout'}
           </button>
         </div>
       )}
@@ -775,7 +970,7 @@ export const TrainingView: React.FC = () => {
         <div className="space-y-3">
           {savedBanner && (
             <div className="flex items-center gap-2 rounded-xl bg-emerald-500/15 px-3.5 py-2.5 text-xs font-semibold text-emerald-300">
-              <CheckCircle2 className="h-4 w-4" /> Workout saved!
+              <CheckCircle2 className="h-4 w-4 shrink-0" /> {savedBanner}
             </div>
           )}
 

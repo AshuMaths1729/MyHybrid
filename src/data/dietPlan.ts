@@ -1,23 +1,12 @@
-import { MealCategory } from '../types';
+import { AthleteProfile, MealCategory, PlannedDietDay, PlannedMeal } from '../types';
 
-export interface PlannedMeal {
-  id: string;
-  slot: 'Pre-Workout' | 'Post-Workout' | 'Breakfast' | 'Lunch' | 'Snack' | 'Dinner';
-  name: string;
-  category: MealCategory;
-  calories: number;
-  proteinG: number;
-  carbsG: number;
-  fatG: number;
-  costGBP: number;
-  prep: string;
-}
+export type { PlannedDietDay, PlannedMeal };
 
-export interface PlannedDietDay {
-  dayIndex: number; // 0 = Mon .. 6 = Sun
-  dayName: string;
-  focusTag: string;
-  meals: PlannedMeal[];
+export function getActiveDietPlan(profile: AthleteProfile): PlannedDietDay[] {
+  if (profile.customDietPlan && profile.customDietPlan.length > 0) {
+    return profile.customDietPlan;
+  }
+  return WEEKLY_DIET_PLAN;
 }
 
 const M = {

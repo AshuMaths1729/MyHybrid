@@ -1,16 +1,19 @@
 import React from 'react';
 import {
   Activity,
+  CloudOff,
   Dumbbell,
   LayoutDashboard,
   MessageSquareText,
   Mic,
+  RefreshCw,
   Salad,
   Settings,
   TrendingUp,
 } from 'lucide-react';
 import { AppTab } from '../types';
 import { useMyHybrid } from '../context/MyHybridContext';
+import { getActiveTrainingPlan } from '../data/trainingPlan';
 import { getGeminiApiKey } from '../services/configStorage';
 
 interface LayoutProps {
@@ -36,7 +39,8 @@ export const Layout: React.FC<LayoutProps> = ({
   onQuickVoice,
   children,
 }) => {
-  const { syncMode, profile } = useMyHybrid();
+  const { syncMode, profile, isOnline, hasPendingWrites } = useMyHybrid();
+  const totalBlocks = getActiveTrainingPlan(profile).length;
   const hasGemini = Boolean(getGeminiApiKey());
 
   return (
@@ -49,7 +53,9 @@ export const Layout: React.FC<LayoutProps> = ({
           </div>
           <div>
             <div className="text-sm font-extrabold tracking-tight text-white">MyHybrid</div>
-            <div className="text-[11px] text-zinc-500">Block {profile.currentBlock}/6</div>
+            <div className="text-[11px] text-zinc-500">
+              Block {profile.currentBlock}/{totalBlocks}
+            </div>
           </div>
         </div>
 
@@ -102,40 +108,60 @@ export const Layout: React.FC<LayoutProps> = ({
 
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Compact Top Bar */}
-        <header className="sticky top-0 z-30 flex h-12 items-center justify-between border-b border-zinc-800/80 bg-[#090b10]/90 px-3.5 backdrop-blur-md md:px-6">
-          <div className="flex items-center gap-2">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500 text-zinc-950 md:hidden">
-              <Activity className="h-4 w-4 stroke-[2.5]" />
+        {/* Compact Top Bar (auto-adjusts for iOS notch / Dynamic Island safe area) */}
+        <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-[#090b10]/90 pt-[env(safe-area-inset-top)] backdrop-blur-md">
+          <div className="flex h-12 items-center justify-between px-3.5 md:px-6">
+            <div className="flex items-center gap-2">
+              <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500 text-zinc-950 md:hidden">
+                <Activity className="h-4 w-4 stroke-[2.5]" />
+              </div>
+              <span className="text-sm font-bold tracking-tight text-white">
+                {activeTab === 'dashboard'
+                  ? 'MyHybrid'
+                  : NAV_ITEMS.find((n) => n.id === activeTab)?.label}
+              </span>
             </div>
-            <span className="text-sm font-bold tracking-tight text-white">
-              {activeTab === 'dashboard'
-                ? 'MyHybrid'
-                : NAV_ITEMS.find((n) => n.id === activeTab)?.label}
-            </span>
-          </div>
 
-          <div className="flex items-center gap-1.5">
-            <button
-              onClick={onOpenSettings}
-              className="flex items-center gap-2 rounded-full border border-zinc-800 bg-zinc-900/90 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 active:bg-zinc-800"
-            >
-              <span
-                title={hasGemini ? 'Gemini Connected' : 'Gemini Key Needed'}
-                className={`h-2 w-2 rounded-full ${hasGemini ? 'bg-emerald-400' : 'bg-amber-400'}`}
-              />
-              <span
-                title={syncMode === 'firebase' ? 'Firebase Live' : 'Local Mode'}
-                className={`h-2 w-2 rounded-full ${
-                  syncMode === 'firebase' ? 'bg-cyan-400' : 'bg-zinc-500'
-                }`}
-              />
-              <Settings className="h-3.5 w-3.5 text-zinc-400" />
-            </button>
+            <div className="flex items-center gap-1.5">
+              {!isOnline ? (
+                <span
+                  title="Offline — logs are saved locally and will sync when back online"
+                  className="flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/15 px-2.5 py-1 text-[10px] font-semibold text-amber-300"
+                >
+                  <CloudOff className="h-3 w-3" />
+                  Offline
+                </span>
+              ) : syncMode === 'firebase' && hasPendingWrites ? (
+                <span
+                  title="Syncing queued offline logs to Firebase"
+                  className="flex items-center gap-1 rounded-full border border-cyan-500/30 bg-cyan-500/15 px-2.5 py-1 text-[10px] font-semibold text-cyan-300"
+                >
+                  <RefreshCw className="h-3 w-3 animate-spin" />
+                  Syncing
+                </span>
+              ) : null}
+
+              <button
+                onClick={onOpenSettings}
+                className="flex items-center gap-2 rounded-full border border-zinc-800 bg-zinc-900/90 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 active:bg-zinc-800"
+              >
+                <span
+                  title={hasGemini ? 'Gemini Connected' : 'Gemini Key Needed'}
+                  className={`h-2 w-2 rounded-full ${hasGemini ? 'bg-emerald-400' : 'bg-amber-400'}`}
+                />
+                <span
+                  title={syncMode === 'firebase' ? 'Firebase Live' : 'Local Mode'}
+                  className={`h-2 w-2 rounded-full ${
+                    syncMode === 'firebase' ? 'bg-cyan-400' : 'bg-zinc-500'
+                  }`}
+                />
+                <Settings className="h-3.5 w-3.5 text-zinc-400" />
+              </button>
+            </div>
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-3xl flex-1 px-3 pb-24 pt-3 md:px-6 md:pb-8 md:pt-5">
+        <main className="mx-auto w-full max-w-3xl flex-1 px-3 pb-32 pt-3 md:px-6 md:pb-8 md:pt-5">
           {children}
         </main>
       </div>
@@ -145,7 +171,7 @@ export const Layout: React.FC<LayoutProps> = ({
         <button
           onClick={onQuickVoice}
           aria-label="Voice Quick Log"
-          className="fixed bottom-20 right-4 z-40 flex h-12 w-12 items-center justify-center rounded-full bg-emerald-500 text-zinc-950 shadow-lg shadow-emerald-500/25 active:scale-95 md:hidden"
+          className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] right-4 z-40 flex h-12 w-12 items-center justify-center rounded-full bg-emerald-500 text-zinc-950 shadow-lg shadow-emerald-500/25 active:scale-95 md:hidden"
         >
           <Mic className="h-5 w-5" />
         </button>

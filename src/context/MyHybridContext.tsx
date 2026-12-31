@@ -4,19 +4,24 @@ import {
   collection,
   deleteDoc,
   doc,
+  enableNetwork,
   onSnapshot,
   orderBy,
   query,
   setDoc,
+  waitForPendingWrites,
 } from 'firebase/firestore';
 import {
   AiPlanReview,
   AthleteProfile,
+  BiWeeklyBlock,
   BodyMetricLog,
   ChatMessage,
   MealLog,
+  OnboardingProfileInput,
   ParsedLogPayload,
   PlanOverrides,
+  PlannedDietDay,
   WorkoutLog,
 } from '../types';
 import {
@@ -29,6 +34,41 @@ import { initFirebaseIfConfigured } from '../services/firebase';
 import { makeId, todayISO } from '../utils/format';
 
 const LS_STATE_KEY = 'myhybrid_local_store_v1';
+
+/** Recursively strip keys with `undefined` values because Firestore rejects `undefined`. */
+function stripUndefined<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefined(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefined(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+/**
+ * Commit a Firestore write without hanging the UI when offline or on flaky gym networks.
+ * Firestore's persistentLocalCache persists the mutation to IndexedDB immediately and syncs
+ * automatically when connectivity returns.
+ */
+async function commitFirestoreWrite(writePromise: Promise<void>): Promise<void> {
+  writePromise.catch((err) => {
+    console.error('Firestore write failed:', err);
+  });
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return;
+  }
+  await Promise.race([
+    writePromise,
+    new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+  ]);
+}
 
 interface LocalStoreShape {
   profile: AthleteProfile;
@@ -79,7 +119,11 @@ interface MyHybridContextValue {
   isFirebaseConfigured: boolean;
   user: User | null;
   authLoading: boolean;
+  profileReady: boolean;
+  needsOnboarding: boolean;
   syncMode: 'firebase' | 'local';
+  isOnline: boolean;
+  hasPendingWrites: boolean;
   profile: AthleteProfile;
   workouts: WorkoutLog[];
   meals: MealLog[];
@@ -100,6 +144,15 @@ interface MyHybridContextValue {
   ) => Promise<{ workoutIds: string[]; mealIds: string[]; metricId?: string }>;
   applyAiPlanReview: (review: AiPlanReview) => Promise<void>;
   resetBlockOverrides: (blockNumber: number) => Promise<void>;
+  applyCustomOnboardingPlan: (payload: {
+    inputs: OnboardingProfileInput;
+    plannedWeeks: number;
+    dailyMacroTargets: AthleteProfile['dailyMacroTargets'];
+    trainingPlan: BiWeeklyBlock[];
+    dietPlan: PlannedDietDay[];
+    safetyNotes: string[];
+  }) => Promise<void>;
+  resetCustomPlanToDefault: () => Promise<void>;
   reloadFirebaseConnection: () => void;
 }
 
@@ -109,6 +162,11 @@ export const MyHybridProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [fbTick, setFbTick] = useState(0);
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [profileReady, setProfileReady] = useState(false);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [hasPendingWrites, setHasPendingWrites] = useState(false);
 
   const initialLocal = useMemo(() => loadLocalStore(), []);
   const [profile, setProfile] = useState<AthleteProfile>(initialLocal.profile);
@@ -125,17 +183,15 @@ export const MyHybridProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const isFirebaseConfigured = Boolean(fbHandles);
   const syncMode: 'firebase' | 'local' = isFirebaseConfigured && user ? 'firebase' : 'local';
 
-  // Persist local store when running in local mode
+  // Mirror latest state to localStorage as an instant read-cache backup (works in both local & firebase mode)
   useEffect(() => {
-    if (syncMode === 'local') {
-      try {
-        const data: LocalStoreShape = { profile, workouts, meals, metrics, chatMessages };
-        localStorage.setItem(LS_STATE_KEY, JSON.stringify(data));
-      } catch {
-        // ignore quota issues
-      }
+    try {
+      const data: LocalStoreShape = { profile, workouts, meals, metrics, chatMessages };
+      localStorage.setItem(LS_STATE_KEY, JSON.stringify(data));
+    } catch {
+      // ignore quota issues
     }
-  }, [syncMode, profile, workouts, meals, metrics, chatMessages]);
+  }, [profile, workouts, meals, metrics, chatMessages]);
 
   // Listen to Firebase Auth
   useEffect(() => {
@@ -152,44 +208,111 @@ export const MyHybridProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return () => unsub();
   }, [fbHandles]);
 
-  // Real-time Firestore listeners when authenticated
+  // Track browser online/offline state and flush pending Firestore writes on reconnect
   useEffect(() => {
-    if (!fbHandles || !user) return;
+    const handleOnline = () => {
+      setIsOnline(true);
+      if (fbHandles && user) {
+        void enableNetwork(fbHandles.db)
+          .then(() => waitForPendingWrites(fbHandles.db))
+          .then(() => setHasPendingWrites(false))
+          .catch((err) => console.error('Firestore reconnect sync error:', err));
+      }
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [fbHandles, user]);
+
+  // Real-time Firestore listeners when authenticated (with metadata for offline sync tracking)
+  useEffect(() => {
+    if (!fbHandles || !user) {
+      setHasPendingWrites(false);
+      setProfileReady(!authLoading);
+      return;
+    }
+    setProfileReady(false);
     const { db } = fbHandles;
     const uid = user.uid;
 
-    const unsubProfile = onSnapshot(doc(db, 'users', uid, 'meta', 'profile'), (snap) => {
-      if (snap.exists()) {
-        setProfile(snap.data() as AthleteProfile);
-      } else {
-        void setDoc(doc(db, 'users', uid, 'meta', 'profile'), DEFAULT_ATHLETE_PROFILE);
+    const pendingFlags = {
+      profile: false,
+      workouts: false,
+      meals: false,
+      metrics: false,
+      chat: false,
+    };
+    const updatePending = (key: keyof typeof pendingFlags, pending: boolean) => {
+      pendingFlags[key] = pending;
+      setHasPendingWrites(Object.values(pendingFlags).some(Boolean));
+    };
+
+    const unsubProfile = onSnapshot(
+      doc(db, 'users', uid, 'meta', 'profile'),
+      { includeMetadataChanges: true },
+      (snap) => {
+        updatePending('profile', snap.metadata.hasPendingWrites);
+        if (snap.exists()) {
+          const data = snap.data() as AthleteProfile;
+          // Existing accounts created before onboarding was added stay seamlessly onboarded
+          setProfile({
+            ...data,
+            onboardingCompleted: data.onboardingCompleted ?? true,
+          });
+          setProfileReady(true);
+        } else if (!snap.metadata.fromCache) {
+          // Brand-new Firebase user -> route to onboarding wizard
+          setProfile({
+            ...DEFAULT_ATHLETE_PROFILE,
+            name: user.displayName || DEFAULT_ATHLETE_PROFILE.name,
+            onboardingCompleted: false,
+          });
+          setProfileReady(true);
+        } else {
+          // Cold offline cache miss: keep localStorage mirror and mark ready
+          setProfileReady(true);
+        }
       }
-    });
+    );
 
     const unsubWorkouts = onSnapshot(
       query(collection(db, 'users', uid, 'workouts'), orderBy('createdAt', 'desc')),
+      { includeMetadataChanges: true },
       (snap) => {
+        updatePending('workouts', snap.metadata.hasPendingWrites);
         setWorkouts(snap.docs.map((d) => d.data() as WorkoutLog));
       }
     );
 
     const unsubMeals = onSnapshot(
       query(collection(db, 'users', uid, 'meals'), orderBy('createdAt', 'desc')),
+      { includeMetadataChanges: true },
       (snap) => {
+        updatePending('meals', snap.metadata.hasPendingWrites);
         setMeals(snap.docs.map((d) => d.data() as MealLog));
       }
     );
 
     const unsubMetrics = onSnapshot(
       query(collection(db, 'users', uid, 'metrics'), orderBy('createdAt', 'desc')),
+      { includeMetadataChanges: true },
       (snap) => {
+        updatePending('metrics', snap.metadata.hasPendingWrites);
         setMetrics(snap.docs.map((d) => d.data() as BodyMetricLog));
       }
     );
 
     const unsubChat = onSnapshot(
       query(collection(db, 'users', uid, 'chatMessages'), orderBy('createdAt', 'asc')),
+      { includeMetadataChanges: true },
       (snap) => {
+        updatePending('chat', snap.metadata.hasPendingWrites);
         const list = snap.docs.map((d) => d.data() as ChatMessage);
         setChatMessages(list.length > 0 ? list : getInitialWelcomeMessages());
       }
@@ -223,21 +346,26 @@ export const MyHybridProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
     setProfile(next);
     if (fbHandles && user) {
-      await setDoc(doc(fbHandles.db, 'users', user.uid, 'meta', 'profile'), next, { merge: true });
+      await commitFirestoreWrite(
+        setDoc(doc(fbHandles.db, 'users', user.uid, 'meta', 'profile'), stripUndefined(next), {
+          merge: true,
+        })
+      );
     }
   };
 
   const addWorkout = async (workoutData: Omit<WorkoutLog, 'id' | 'createdAt'>): Promise<string> => {
     const id = makeId('wk');
-    const entry: WorkoutLog = {
+    const entry: WorkoutLog = stripUndefined({
       ...workoutData,
       id,
       createdAt: Date.now(),
-    };
+    });
+    setWorkouts((prev) => [entry, ...prev.filter((w) => w.id !== id)]);
     if (fbHandles && user) {
-      await setDoc(doc(fbHandles.db, 'users', user.uid, 'workouts', id), entry);
-    } else {
-      setWorkouts((prev) => [entry, ...prev]);
+      await commitFirestoreWrite(
+        setDoc(doc(fbHandles.db, 'users', user.uid, 'workouts', id), entry)
+      );
     }
 
     // Auto-update currentStats if a new PR or faster pace was achieved
@@ -264,47 +392,45 @@ export const MyHybridProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const deleteWorkout = async (id: string) => {
+    setWorkouts((prev) => prev.filter((w) => w.id !== id));
     if (fbHandles && user) {
-      await deleteDoc(doc(fbHandles.db, 'users', user.uid, 'workouts', id));
-    } else {
-      setWorkouts((prev) => prev.filter((w) => w.id !== id));
+      await commitFirestoreWrite(deleteDoc(doc(fbHandles.db, 'users', user.uid, 'workouts', id)));
     }
   };
 
   const addMeal = async (mealData: Omit<MealLog, 'id' | 'createdAt'>): Promise<string> => {
     const id = makeId('meal');
-    const entry: MealLog = {
+    const entry: MealLog = stripUndefined({
       ...mealData,
       id,
       createdAt: Date.now(),
-    };
+    });
+    setMeals((prev) => [entry, ...prev.filter((m) => m.id !== id)]);
     if (fbHandles && user) {
-      await setDoc(doc(fbHandles.db, 'users', user.uid, 'meals', id), entry);
-    } else {
-      setMeals((prev) => [entry, ...prev]);
+      await commitFirestoreWrite(setDoc(doc(fbHandles.db, 'users', user.uid, 'meals', id), entry));
     }
     return id;
   };
 
   const deleteMeal = async (id: string) => {
+    setMeals((prev) => prev.filter((m) => m.id !== id));
     if (fbHandles && user) {
-      await deleteDoc(doc(fbHandles.db, 'users', user.uid, 'meals', id));
-    } else {
-      setMeals((prev) => prev.filter((m) => m.id !== id));
+      await commitFirestoreWrite(deleteDoc(doc(fbHandles.db, 'users', user.uid, 'meals', id)));
     }
   };
 
   const addMetric = async (metricData: Omit<BodyMetricLog, 'id' | 'createdAt'>): Promise<string> => {
     const id = makeId('metric');
-    const entry: BodyMetricLog = {
+    const entry: BodyMetricLog = stripUndefined({
       ...metricData,
       id,
       createdAt: Date.now(),
-    };
+    });
+    setMetrics((prev) => [entry, ...prev.filter((m) => m.id !== id)]);
     if (fbHandles && user) {
-      await setDoc(doc(fbHandles.db, 'users', user.uid, 'metrics', id), entry);
-    } else {
-      setMetrics((prev) => [entry, ...prev]);
+      await commitFirestoreWrite(
+        setDoc(doc(fbHandles.db, 'users', user.uid, 'metrics', id), entry)
+      );
     }
 
     const statPatch: Partial<AthleteProfile['currentStats']> = {};
@@ -319,30 +445,43 @@ export const MyHybridProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const addChatMessage = async (msg: ChatMessage) => {
+    const cleanMsg = stripUndefined(msg);
+    setChatMessages((prev) => [...prev.filter((m) => m.id !== cleanMsg.id), cleanMsg]);
     if (fbHandles && user) {
-      await setDoc(doc(fbHandles.db, 'users', user.uid, 'chatMessages', msg.id), msg);
-    } else {
-      setChatMessages((prev) => [...prev, msg]);
+      await commitFirestoreWrite(
+        setDoc(doc(fbHandles.db, 'users', user.uid, 'chatMessages', cleanMsg.id), cleanMsg)
+      );
     }
   };
 
   const updateChatMessage = async (id: string, patch: Partial<ChatMessage>) => {
+    const cleanPatch = stripUndefined(patch);
+    setChatMessages((prev) => prev.map((m) => (m.id === id ? { ...m, ...patch } : m)));
     if (fbHandles && user) {
-      await setDoc(doc(fbHandles.db, 'users', user.uid, 'chatMessages', id), patch, { merge: true });
-    } else {
-      setChatMessages((prev) => prev.map((m) => (m.id === id ? { ...m, ...patch } : m)));
+      await commitFirestoreWrite(
+        setDoc(doc(fbHandles.db, 'users', user.uid, 'chatMessages', id), cleanPatch, {
+          merge: true,
+        })
+      );
     }
   };
 
   const clearChat = async () => {
     const welcome = getInitialWelcomeMessages();
+    setChatMessages(welcome);
     if (fbHandles && user) {
-      await Promise.all(
-        chatMessages.map((m) => deleteDoc(doc(fbHandles.db, 'users', user.uid, 'chatMessages', m.id)))
+      await commitFirestoreWrite(
+        Promise.all(
+          chatMessages.map((m) =>
+            deleteDoc(doc(fbHandles.db, 'users', user.uid, 'chatMessages', m.id))
+          )
+        ).then(() =>
+          setDoc(
+            doc(fbHandles.db, 'users', user.uid, 'chatMessages', welcome[0].id),
+            stripUndefined(welcome[0])
+          )
+        )
       );
-      await setDoc(doc(fbHandles.db, 'users', user.uid, 'chatMessages', welcome[0].id), welcome[0]);
-    } else {
-      setChatMessages(welcome);
     }
   };
 
@@ -472,9 +611,85 @@ export const MyHybridProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     });
   };
 
+  const applyCustomOnboardingPlan = async (payload: {
+    inputs: OnboardingProfileInput;
+    plannedWeeks: number;
+    dailyMacroTargets: AthleteProfile['dailyMacroTargets'];
+    trainingPlan: BiWeeklyBlock[];
+    dietPlan: PlannedDietDay[];
+    safetyNotes: string[];
+  }) => {
+    const dlMax = payload.inputs.rpeMaxes.find((m) => m.name.toLowerCase().includes('deadlift'));
+    const sqMax = payload.inputs.rpeMaxes.find((m) => m.name.toLowerCase().includes('squat'));
+    const bpMax = payload.inputs.rpeMaxes.find((m) => m.name.toLowerCase().includes('bench'));
+
+    const injuryNotes = [
+      ...payload.inputs.injuries,
+      ...(payload.inputs.injuryNotesText.trim() ? [payload.inputs.injuryNotesText.trim()] : []),
+      ...payload.safetyNotes,
+    ];
+    const dietRules = [
+      `Diet: ${payload.inputs.dietPreference.replace('_', ' ')}`,
+      payload.inputs.dairyAllowed ? 'Dairy allowed' : 'No dairy',
+      ...payload.inputs.foodRoutineStyles,
+      ...(payload.inputs.foodRoutineNotes.trim() ? [payload.inputs.foodRoutineNotes.trim()] : []),
+    ];
+
+    await updateProfile({
+      name: payload.inputs.name.trim() || profile.name,
+      currentBlock: 1,
+      currentWeek: 1,
+      completedWeeks: [],
+      completedBlocks: [],
+      onboardingCompleted: true,
+      onboardingInputs: payload.inputs,
+      plannedWeeks: payload.plannedWeeks,
+      customTrainingPlan: payload.trainingPlan,
+      customDietPlan: payload.dietPlan,
+      currentStats: {
+        ...profile.currentStats,
+        weightKg: payload.inputs.currentWeightKg || profile.currentStats.weightKg,
+        bodyFatPct: payload.inputs.currentBodyFatPct || profile.currentStats.bodyFatPct,
+        runPaceSecPerKm: payload.inputs.runPaceSecPerKm || profile.currentStats.runPaceSecPerKm,
+        deadliftKg: dlMax?.weightKg || profile.currentStats.deadliftKg,
+        squatKg: sqMax?.weightKg || profile.currentStats.squatKg,
+        benchKg: bpMax?.weightKg || profile.currentStats.benchKg,
+      },
+      goals3Month: {
+        deadliftKg: payload.inputs.goals.deadliftKg || profile.goals3Month.deadliftKg,
+        squatKg: payload.inputs.goals.squatKg || profile.goals3Month.squatKg,
+        benchKg: payload.inputs.goals.benchKg || profile.goals3Month.benchKg,
+        runPaceSecPerKm:
+          payload.inputs.goals.runPaceSecPerKm || profile.goals3Month.runPaceSecPerKm,
+        weightKg: payload.inputs.goals.weightKg || profile.goals3Month.weightKg,
+        bodyFatPct: payload.inputs.goals.bodyFatPct || profile.goals3Month.bodyFatPct,
+      },
+      dailyMacroTargets: payload.dailyMacroTargets,
+      dietRules,
+      injuryNotes,
+    });
+  };
+
+  const resetCustomPlanToDefault = async () => {
+    const next: AthleteProfile = {
+      ...profile,
+      customTrainingPlan: undefined,
+      customDietPlan: undefined,
+      plannedWeeks: 12,
+    };
+    setProfile(next);
+    if (fbHandles && user) {
+      await commitFirestoreWrite(
+        setDoc(doc(fbHandles.db, 'users', user.uid, 'meta', 'profile'), stripUndefined(next))
+      );
+    }
+  };
+
   const reloadFirebaseConnection = () => {
     setFbTick((t) => t + 1);
   };
+
+  const needsOnboarding = profileReady && profile.onboardingCompleted === false;
 
   return (
     <MyHybridContext.Provider
@@ -482,7 +697,11 @@ export const MyHybridProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         isFirebaseConfigured,
         user,
         authLoading,
+        profileReady,
+        needsOnboarding,
         syncMode,
+        isOnline,
+        hasPendingWrites,
         profile,
         workouts,
         meals,
@@ -500,6 +719,8 @@ export const MyHybridProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         commitParsedLog,
         applyAiPlanReview,
         resetBlockOverrides,
+        applyCustomOnboardingPlan,
+        resetCustomPlanToDefault,
         reloadFirebaseConnection,
       }}
     >

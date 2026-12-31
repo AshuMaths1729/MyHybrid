@@ -5,6 +5,9 @@ export const DEFAULT_ATHLETE_PROFILE: AthleteProfile = {
   name: 'Ashutosh',
   startDate: todayISO(),
   currentBlock: 1,
+  currentWeek: 1,
+  completedWeeks: [],
+  completedBlocks: [],
   currentStats: {
     deadliftKg: 160,
     squatKg: 140,

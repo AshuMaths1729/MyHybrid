@@ -52,7 +52,10 @@ export const ProgressView: React.FC = () => {
       paceMin: m.runPaceSecPerKm ? Number((m.runPaceSecPerKm / 60).toFixed(2)) : undefined,
     }));
 
+  const latestMetric = metrics[0];
   const benchmarks = [
+    { label: 'Ankle Mobility', val: latestMetric?.ankleMobilityScore ? `${latestMetric.ankleMobilityScore} / 5` : '—' },
+    { label: 'Neck Comfort', val: latestMetric?.neckComfortScore ? `${latestMetric.neckComfortScore} / 5` : '—' },
     { label: 'Pull-Ups', val: `${profile.currentStats.pullupsMax}` },
     { label: 'Push-Ups', val: `${profile.currentStats.pushupsMax}` },
     { label: 'Push-Up +20kg', val: `${profile.currentStats.weightedPushups20Kg}` },

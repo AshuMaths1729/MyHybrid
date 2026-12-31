@@ -23,6 +23,25 @@ export function formatPace(secPerKm: number): string {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
+export function parsePaceToSeconds(paceText: string): number {
+  const cleaned = paceText.trim().replace(/\/km$/i, '');
+  if (!cleaned) return 0;
+  if (cleaned.includes(':')) {
+    const [mStr, sStr] = cleaned.split(':');
+    const mins = Number(mStr);
+    const secs = Number(sStr);
+    if (Number.isFinite(mins) && Number.isFinite(secs) && mins >= 2 && mins <= 15) {
+      return Math.round(mins * 60 + Math.max(0, Math.min(59, secs)));
+    }
+    return 0;
+  }
+  const asMin = Number(cleaned);
+  if (Number.isFinite(asMin) && asMin >= 2 && asMin <= 15) {
+    return Math.round(asMin * 60);
+  }
+  return 0;
+}
+
 export function estimate1RM(weightKg: number, reps: number): number {
   if (weightKg <= 0 || reps <= 0) return 0;
   if (reps === 1) return Math.round(weightKg * 10) / 10;
